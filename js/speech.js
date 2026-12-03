@@ -1,0 +1,239 @@
+// Reads a section aloud with the browser's built-in speech (Apple's voices on iPhone)
+// one sentence at a time, reporting which paragraph, sentence and word is being spoken.
+//
+// Speaking sentence-by-sentence (instead of whole paragraphs) keeps highlighting accurate
+// even on browsers without word-boundary events, and avoids Chrome's ~15-second cut-off.
+
+import { sentenceRanges } from './manuscriptParser.js';
+
+const synth = globalThis.speechSynthesis;
+
+export const speechSupported = !!(synth && globalThis.SpeechSynthesisUtterance);
+
+export function listVoices() {
+  if (!speechSupported) return [];
+  const lang = (navigator.language || 'en-US').slice(0, 2).toLowerCase();
+  return synth.getVoices()
+    .filter((v) => v.lang && v.lang.toLowerCase().startsWith(lang))
+    .sort((a, b) => quality(b) - quality(a) || a.name.localeCompare(b.name));
+}
+
+function quality(v) {
+  const n = v.name.toLowerCase();
+  if (n.includes('premium')) return 3;
+  if (n.includes('enhanced') || n.includes('natural') || n.includes('neural')) return 2;
+  if (v.localService) return 1;
+  return 0;
+}
+
+export function onVoicesChanged(fn) {
+  if (!speechSupported) return;
+  synth.addEventListener ? synth.addEventListener('voiceschanged', fn) : (synth.onvoiceschanged = fn);
+}
+
+export class Reader {
+  /**
+   * @param {object} hooks
+   *   onPosition({ p, s, word }) — p paragraph, s sentence index, word {start,end} in paragraph or null
+   *   onState(state)             — 'idle' | 'speaking' | 'paused'
+   *   onSectionEnd()             — last sentence of the section finished
+   */
+  constructor(hooks = {}) {
+    this.hooks = hooks;
+    this.paragraphs = [];
+    this.sentences = [];       // per paragraph: [{start,end}]
+    this.state = 'idle';
+    this.p = null;             // current paragraph
+    this.s = 0;                // current sentence within paragraph
+    this.word = null;
+    this.rate = 1;
+    this.voiceURI = '';
+    this.announcing = false;
+    this.token = 0;            // invalidates callbacks from cancelled utterances
+    this.lastActivity = 0;
+    this._watchdog = setInterval(() => this._checkStalled(), 2000);
+  }
+
+  load(paragraphs) {
+    this.stop();
+    this.paragraphs = paragraphs;
+    this.sentences = paragraphs.map((t) => sentenceRanges(t));
+    this.p = null;
+    this.s = 0;
+    this.word = null;
+  }
+
+  get position() { return this.p == null ? null : { p: this.p, s: this.s, word: this.word }; }
+
+  /** Current sentence { start, end, text } within its paragraph, or null. */
+  get currentSentence() {
+    if (this.p == null) return null;
+    const r = (this.sentences[this.p] || [])[this.s];
+    if (!r) return null;
+    return { ...r, text: this.paragraphs[this.p].slice(r.start, r.end) };
+  }
+
+  play(p = 0, s = 0) {
+    if (!speechSupported || !this.paragraphs.length) return;
+    this.p = Math.max(0, Math.min(p, this.paragraphs.length - 1));
+    this.s = Math.max(0, s);
+    this._setState('speaking');
+    this._speakCurrent();
+  }
+
+  pause() {
+    if (this.state !== 'speaking') return;
+    this.token++;
+    synth.cancel();
+    this.word = null;
+    this._setState('paused');
+    this._emitPosition();
+  }
+
+  resume() {
+    if (this.state !== 'paused' || this.p == null) return;
+    this._setState('speaking');
+    this._speakCurrent();
+  }
+
+  toggle() {
+    if (this.state === 'speaking') this.pause();
+    else if (this.state === 'paused') this.resume();
+    else this.play(this.p ?? 0, 0);
+  }
+
+  stop() {
+    this.token++;
+    if (speechSupported) synth.cancel();
+    this.word = null;
+    this._setState('idle');
+    this._emitPosition();
+  }
+
+  clearPosition() {
+    this.p = null; this.s = 0; this.word = null;
+    this._emitPosition();
+  }
+
+  repeatSentence() {
+    if (this.p == null) return;
+    this.play(this.p, this.s);
+  }
+
+  /** Speaks a short message (command feedback). Reading should already be paused. */
+  announce(text) {
+    return new Promise((resolve) => {
+      if (!speechSupported || !text) return resolve();
+      if (this.state === 'speaking') this.pause();
+      this.token++;
+      const token = this.token;
+      this.announcing = true;
+      synth.cancel();
+      const u = this._utterance(text);
+      u.rate = Math.min(this.rate * 1.08, 2);
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (token === this.token) this.announcing = false;
+        resolve();
+      };
+      u.onend = finish;
+      u.onerror = finish;
+      // Safety net: some browsers never fire onend for cancelled speech.
+      setTimeout(finish, 1500 + text.length * 90 / Math.max(0.5, this.rate));
+      setTimeout(() => synth.speak(u), 30);
+    });
+  }
+
+  stopAnnouncement() {
+    if (this.announcing) { this.token++; synth.cancel(); this.announcing = false; }
+  }
+
+  // ---- internals ----
+
+  _speakCurrent() {
+    const token = ++this.token;
+    synth.cancel();
+    const sentences = this.sentences[this.p] || [];
+    if (this.s >= sentences.length) { this._advance(token); return; }
+    const r = sentences[this.s];
+    const text = this.paragraphs[this.p].slice(r.start, r.end);
+    const u = this._utterance(text);
+    const p = this.p;
+    this.word = null;
+    this._emitPosition();
+
+    u.onboundary = (e) => {
+      if (token !== this.token || e.name === 'sentence') return;
+      const start = r.start + e.charIndex;
+      let len = e.charLength;
+      if (!len) {
+        const m = /^[\p{L}\p{N}'’-]+/u.exec(text.slice(e.charIndex));
+        len = m ? m[0].length : 1;
+      }
+      this.word = { start, end: Math.min(start + len, r.end) };
+      this.lastActivity = Date.now();
+      this.hooks.onPosition?.({ p, s: this.s, word: this.word });
+    };
+    u.onstart = () => { if (token === this.token) this.lastActivity = Date.now(); };
+    u.onend = () => { if (token === this.token) this._advance(token); };
+    u.onerror = (e) => {
+      if (token !== this.token) return;
+      if (e.error === 'interrupted' || e.error === 'canceled') return;
+      console.warn('Speech error', e.error);
+      this._advance(token);
+    };
+    this.lastActivity = Date.now();
+    // A tiny delay after cancel() avoids a Safari bug where the next utterance is dropped.
+    setTimeout(() => { if (token === this.token) synth.speak(u); }, 30);
+  }
+
+  _advance(token) {
+    if (token !== this.token || this.state !== 'speaking') return;
+    const sentences = this.sentences[this.p] || [];
+    if (this.s + 1 < sentences.length) {
+      this.s++;
+    } else {
+      // next non-empty paragraph
+      let next = this.p + 1;
+      while (next < this.paragraphs.length && !(this.sentences[next] || []).length) next++;
+      if (next >= this.paragraphs.length) {
+        this.word = null;
+        this._setState('idle');
+        this._emitPosition();
+        this.hooks.onSectionEnd?.();
+        return;
+      }
+      this.p = next;
+      this.s = 0;
+      this.hooks.onParagraph?.(this.p);
+    }
+    this._speakCurrent();
+  }
+
+  _utterance(text) {
+    const u = new SpeechSynthesisUtterance(text);
+    const voices = synth.getVoices();
+    const v = (this.voiceURI && voices.find((x) => x.voiceURI === this.voiceURI)) || listVoices()[0];
+    if (v) { u.voice = v; u.lang = v.lang; } else { u.lang = navigator.language || 'en-US'; }
+    u.rate = this.rate;
+    return u;
+  }
+
+  _setState(s) {
+    if (this.state === s) return;
+    this.state = s;
+    this.hooks.onState?.(s);
+  }
+
+  _emitPosition() { this.hooks.onPosition?.(this.position); }
+
+  /** If the browser silently stopped speaking (e.g. after the app was in the background), carry on. */
+  _checkStalled() {
+    if (this.state !== 'speaking' || this.announcing) return;
+    if (synth.speaking || synth.pending) return;
+    if (Date.now() - this.lastActivity < 4000) return;
+    this._speakCurrent();
+  }
+}

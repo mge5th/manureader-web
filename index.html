@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ManuReader</title>
+  <meta name="description" content="Reads your manuscript aloud chapter by chapter, highlights the text as it's spoken, and takes notes by voice.">
+  <meta name="theme-color" content="#f7f3ea" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#16181d" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="ManuReader">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="topbar" id="topbar">
+    <button class="icon-btn" id="backBtn" aria-label="Library" hidden></button>
+    <div class="topbar-title">
+      <div class="app-name" id="docTitle">ManuReader</div>
+      <button class="section-picker" id="sectionBtn" hidden></button>
+    </div>
+    <button class="icon-btn" id="notesBtn" aria-label="Notes" hidden></button>
+    <button class="icon-btn" id="menuBtn" aria-label="Menu"></button>
+  </header>
+
+  <main id="main">
+    <!-- Library -->
+    <section id="libraryView" class="view">
+      <div class="library-inner">
+        <div class="hero">
+          <h1>Your manuscripts</h1>
+          <p>Upload a document, listen to it chapter by chapter, and leave notes by voice or by typing.</p>
+        </div>
+        <label class="dropzone" id="dropzone">
+          <input type="file" id="fileInput" multiple>
+          <span class="dz-icon" id="dzIcon"></span>
+          <span class="dz-title">Upload a document</span>
+          <span class="dz-sub">Word (.docx), PDF, text, Markdown, RTF or HTML</span>
+        </label>
+        <div class="quick-actions">
+          <button class="chip" id="pasteBtn"></button>
+          <button class="chip" id="sampleBtn"></button>
+          <button class="chip" id="restoreBtn"></button>
+        </div>
+        <ul class="doc-list" id="docList"></ul>
+        <p class="privacy">Everything stays on this device. Use <b>Download › Backup</b> to keep a copy or move it to another device.</p>
+      </div>
+    </section>
+
+    <!-- Reader -->
+    <section id="readerView" class="view" hidden>
+      <article id="text" class="reader-text" aria-live="off"></article>
+    </section>
+  </main>
+
+  <!-- Paragraph / selection action bar -->
+  <div class="action-pop" id="actionPop" hidden></div>
+
+  <div class="banners" id="banners" aria-live="polite"></div>
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <footer class="controls" id="controls" hidden>
+    <div class="heard" id="heard"></div>
+    <div class="transport">
+      <button class="ctl" id="handsFreeBtn" aria-label="Hands-free listening"></button>
+      <button class="ctl" id="prevBtn" aria-label="Previous chapter"></button>
+      <button class="ctl play" id="playBtn" aria-label="Play"></button>
+      <button class="ctl" id="nextBtn" aria-label="Next chapter"></button>
+      <button class="ctl mic" id="micBtn" aria-label="Speak a command"></button>
+    </div>
+    <div class="subbar">
+      <button class="link-btn" id="commentBtn"></button>
+      <span class="status" id="status"></span>
+      <button class="link-btn" id="voiceNoteBtn"></button>
+    </div>
+  </footer>
+
+  <!-- Bottom sheet -->
+  <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+  <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" hidden>
+    <div class="sheet-head">
+      <h2 id="sheetTitle"></h2>
+      <button class="icon-btn" id="sheetClose" aria-label="Close"></button>
+    </div>
+    <div class="sheet-body" id="sheetBody"></div>
+  </div>
+
+  <noscript><p style="padding:24px">ManuReader needs JavaScript turned on.</p></noscript>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
