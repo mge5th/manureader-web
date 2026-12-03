@@ -41,6 +41,7 @@ function cleanParagraph(s) {
   let t = s;
   // De-hyphenate words broken across lines by PDF extraction: "manu- script" → "manuscript"
   t = t.replace(/(\p{L})- (\p{Ll})/gu, '$1$2');
+  t = t.replace(/\s*(\.\s?){4,}\s*/g, ' … ');
   t = t.replace(/\s{2,}/g, ' ');
   t = stripInlineMarkdown(t);
   return t.trim();
@@ -59,8 +60,11 @@ function tidyTitle(s) {
 }
 
 /** Returns { title, kind, number } or null. */
+const TOC_LEADER = /(\.{3,}|…{2,}|(\s\.){3,}|\t)\s*\d+\s*$/;
+
 export function detectHeading(line, previousLineBlank) {
   if (line.length > 90) return null;
+  if (TOC_LEADER.test(line)) return null;
 
   const md = line.match(/^#{1,3}\s+(.*)$/);
   if (md) {
@@ -121,6 +125,59 @@ function chunk(paragraphs) {
     const idx = out.length + 1;
     out.push({ id: uid(), title: `Section ${idx}`, kind: 'section', number: idx, paragraphs: paragraphs.slice(i, i + FALLBACK_PARAGRAPHS_PER_SECTION) });
   }
+  return out;
+}
+
+const bodyWords = (sec) => sec.paragraphs.reduce((n, p) => n + wordCount(p), 0);
+const TOC_MAX_WORDS = 15;
+
+function sectionKey(sec) {
+  if (sec.kind && NUMBERED_KINDS.includes(sec.kind) && sec.number != null) return `${sec.kind}#${sec.number}`;
+  return sec.title.toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+\d+\s*$/, '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * A contents page shows up as a run of headings with (almost) no text under them, whose titles
+ * appear again later with real text. Those headings are folded into a single "Contents" section
+ * so they aren't treated as chapters.
+ */
+export function foldContents(sections) {
+  const n = sections.length;
+  const tiny = sections.map((s) => bodyWords(s) <= TOC_MAX_WORDS);
+  const keys = sections.map(sectionKey);
+  const isContentsTitle = (s) => s.kind === 'contents' || s.kind === 'table of contents';
+
+  // Entry i belongs to a contents page if the same chapter appears again later with real text.
+  const toc = sections.map((s, i) => tiny[i] && !isContentsTitle(s)
+    && sections.some((t, j) => j > i && keys[j] === keys[i] && !tiny[j]));
+
+  // Also: three or more consecutive empty headings right after a "Contents" heading, or before
+  // most of the text, are a contents page even if the titles are worded a little differently.
+  const empty = sections.map((s) => s.paragraphs.length === 0);
+  for (let i = 0; i < n; i++) {
+    if (!empty[i] || isContentsTitle(sections[i])) continue;
+    let j = i;
+    while (j < n && empty[j] && !isContentsTitle(sections[j])) j++;
+    const afterContents = i > 0 && isContentsTitle(sections[i - 1]) && bodyWords(sections[i - 1]) <= TOC_MAX_WORDS;
+    const textFollows = sections.slice(j).some((s, k) => !tiny[j + k]);
+    if (textFollows && (j - i >= 3 || afterContents)) for (let k = i; k < j; k++) toc[k] = true;
+    i = j;
+  }
+  if (!toc.some(Boolean)) return sections;
+
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    if (!toc[i]) { out.push(sections[i]); continue; }
+    const entry = [sections[i].title, ...sections[i].paragraphs];
+    const prev = out[out.length - 1];
+    if (prev && (prev.folded || (isContentsTitle(prev) && bodyWords(prev) <= 400))) {
+      prev.paragraphs.push(...entry);
+      prev.folded = true;
+    } else {
+      out.push({ id: uid(), title: 'Contents', kind: 'contents', number: null, paragraphs: entry, folded: true });
+    }
+  }
+  out.forEach((s) => { delete s.folded; });
   return out;
 }
 
@@ -189,7 +246,7 @@ export function parseManuscript(text, title) {
   }
   flushSection();
 
-  let result = foundHeading ? sections : chunk(sections.flatMap((s) => s.paragraphs));
+  let result = foundHeading ? foldContents(sections) : chunk(sections.flatMap((s) => s.paragraphs));
   result = result.filter((s) => s.paragraphs.length || s.title);
   if (!result.length) result = [{ id: uid(), title: 'Section 1', kind: 'section', number: 1, paragraphs: [] }];
 

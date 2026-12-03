@@ -309,3 +309,8 @@ body:not(.reading) .toast { bottom: calc(24px + var(--safe-b)); }
   .ctl.mic { width: 54px; height: 54px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* Type-or-dictate command box */
+.quick-cmds { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }
+.quick-cmds .chip { font-size: 14px; padding: 7px 12px; }
+.inline-ic { display: inline; vertical-align: -2px; }

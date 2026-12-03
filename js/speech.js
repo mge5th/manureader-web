@@ -10,20 +10,42 @@ const synth = globalThis.speechSynthesis;
 
 export const speechSupported = !!(synth && globalThis.SpeechSynthesisUtterance);
 
+// Joke / effect voices that ship with Apple devices. Never pick these automatically, and hide them.
+const NOVELTY = new Set(['albert', 'bad news', 'bahh', 'bells', 'boing', 'bubbles', 'cellos', 'good news',
+  'jester', 'organ', 'pipe organ', 'superstar', 'trinoids', 'whisper', 'wobble', 'zarvox', 'deranged',
+  'hysterical', 'junior', 'ralph', 'fred', 'kathy', 'princess']);
+// Robotic-sounding "Eloquence" voices on newer iPhones: allowed, but ranked last.
+const ROBOTIC = new Set(['eddy', 'flo', 'grandma', 'grandpa', 'reed', 'rocko', 'sandy', 'shelley']);
+// Natural-sounding voices commonly available on iPhone, Mac, Windows and Chrome.
+const GOOD = ['ava', 'samantha', 'allison', 'susan', 'zoe', 'evan', 'nathan', 'tom', 'noelle', 'karen',
+  'daniel', 'serena', 'kate', 'oliver', 'moira', 'tessa', 'rishi', 'nicky', 'aaron', 'arthur', 'martha',
+  'google us english', 'google uk english female', 'microsoft aria', 'microsoft jenny', 'microsoft guy', 'microsoft libby'];
+
+const baseName = (v) => v.name.toLowerCase().replace(/\s*\((enhanced|premium|compact|natural)\)|\s*\(.*\)$/g, '').trim();
+
 export function listVoices() {
   if (!speechSupported) return [];
-  const lang = (navigator.language || 'en-US').slice(0, 2).toLowerCase();
+  const want = (navigator.language || 'en-US').toLowerCase().replace('_', '-');
+  const lang = want.slice(0, 2);
   return synth.getVoices()
-    .filter((v) => v.lang && v.lang.toLowerCase().startsWith(lang))
-    .sort((a, b) => quality(b) - quality(a) || a.name.localeCompare(b.name));
+    .filter((v) => v.lang && v.lang.toLowerCase().replace('_', '-').startsWith(lang))
+    .filter((v) => !NOVELTY.has(baseName(v)))
+    .sort((a, b) => quality(b, want) - quality(a, want) || a.name.localeCompare(b.name));
 }
 
-function quality(v) {
+function quality(v, want) {
   const n = v.name.toLowerCase();
-  if (n.includes('premium')) return 3;
-  if (n.includes('enhanced') || n.includes('natural') || n.includes('neural')) return 2;
-  if (v.localService) return 1;
-  return 0;
+  const base = baseName(v);
+  let q = 0;
+  if (ROBOTIC.has(base)) return -10;
+  if (n.includes('premium')) q += 40;
+  else if (n.includes('enhanced') || n.includes('natural') || n.includes('neural') || n.includes('online')) q += 30;
+  const g = GOOD.findIndex((x) => base === x || base.startsWith(x));
+  if (g >= 0) q += 20 - g * 0.1;
+  if (v.default) q += 5;
+  if (v.lang.toLowerCase().replace('_', '-') === want) q += 8;
+  if (v.localService) q += 1;
+  return q;
 }
 
 export function onVoicesChanged(fn) {

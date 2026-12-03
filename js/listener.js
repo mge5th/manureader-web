@@ -7,6 +7,8 @@
 
 const SR = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
 export const recognitionSupported = !!SR;
+const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const STANDALONE = navigator.standalone === true || (globalThis.matchMedia && matchMedia('(display-mode: standalone)').matches);
 
 export class Listener {
   /**
@@ -65,7 +67,7 @@ export class Listener {
     this.rec = rec;
     rec.lang = navigator.language || 'en-US';
     rec.interimResults = true;
-    rec.continuous = true;
+    rec.continuous = !IS_IOS; // iPhone's continuous mode is unreliable; we restart it ourselves
     rec.maxAlternatives = 1;
     this.transcript = '';
     this.heardSpeech = false;
@@ -86,12 +88,9 @@ export class Listener {
     };
     rec.onerror = (e) => {
       if (gen !== this.gen) return;
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed' || e.error === 'audio-capture') {
         this.stop();
-        this.hooks.onError?.('Microphone or speech recognition is blocked. On iPhone: Settings › Apps › Safari › Microphone, and make sure Siri is turned on (Settings › Siri). Then reload.');
-      } else if (e.error === 'audio-capture') {
-        this.stop();
-        this.hooks.onError?.('No microphone was found.');
+        this.hooks.onError?.(explain(e.error), e.error);
       }
       // 'no-speech', 'aborted', 'network' → handled in onend
     };
@@ -140,4 +139,19 @@ export class Listener {
     if (wasOneShot) this.hooks.onEnd?.({ heard: !!text });
     else if (this.mode === 'handsFree') setTimeout(() => { if (this.mode === 'handsFree' && !this.rec) this._begin(); }, 200);
   }
+}
+
+function explain(code) {
+  if (code === 'audio-capture') return 'No microphone was found.';
+  if (IS_IOS) {
+    if (code === 'not-allowed') {
+      return 'The microphone is blocked for this site. In Safari tap “aA” (or the page icon) in the address bar › Website Settings › Microphone › Allow. Also check Settings › Apps › Safari › Microphone. Then reload.';
+    }
+    return 'iPhone speech recognition isn’t available. Turn on Siri (Settings › Siri) and Dictation (Settings › General › Keyboard › Enable Dictation).'
+      + (STANDALONE ? ' Some iOS versions block it in Home Screen apps, so try opening the page in Safari itself.' : '')
+      + ' Meanwhile you can type or dictate commands with the keyboard mic.';
+  }
+  return code === 'not-allowed'
+    ? 'Microphone access was blocked. Allow it in the browser’s site settings, then reload.'
+    : 'Speech recognition isn’t available in this browser. Try Chrome, Edge or Safari.';
 }

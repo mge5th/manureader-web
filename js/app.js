@@ -1,4 +1,4 @@
-import { parseManuscript, sentenceRanges, sectionWordCount, uid } from './manuscriptParser.js';
+import { parseManuscript, sectionWordCount, uid, foldContents } from './manuscriptParser.js';
 import { parseCommand, resolveRef, describeRef, tokens, sentenceCase, COMMAND_LEAD_WORDS } from './commandParser.js';
 import { Reader, speechSupported, listVoices, onVoicesChanged } from './speech.js';
 import { Listener, recognitionSupported } from './listener.js';
@@ -33,6 +33,7 @@ const state = {
   partial: '',
   lastHeard: '',
   lastCmd: '',
+  voiceBroken: false,      // recognition failed with a permission/service error → use the keyboard instead
   settings: loadSettings(),
 };
 
@@ -52,7 +53,7 @@ const listener = new Listener({
   onSpeechStart: (t) => userStartedSpeaking(t),
   onUtterance: (t) => handleUtterance(t),
   onEnd: ({ heard }) => { if (!heard) resumeIfNeeded(); renderControls(); renderBanners(); },
-  onError: (msg) => { toast(msg, 6000); state.handsFree = false; resumeIfNeeded(); renderControls(); renderBanners(); },
+  onError: (msg, code) => voiceError(msg, code),
   onState: () => { renderControls(); renderBanners(); },
 });
 
@@ -781,6 +782,7 @@ function resumeIfNeeded() {
 
 async function pushToTalk() {
   if (!state.m) return;
+  if (!recognitionSupported || state.voiceBroken) { openCommandBox(); return; }
   if (listener.mode === 'oneShot') { listener.stop(); resumeIfNeeded(); return; }
   reader.stopAnnouncement();
   captureAnchor();
@@ -792,6 +794,7 @@ async function pushToTalk() {
 }
 
 function setHandsFree(on) {
+  if (on && (!recognitionSupported || state.voiceBroken)) { voiceError(null, 'unsupported'); return; }
   state.handsFree = on;
   if (on) {
     if (!listener.start('handsFree')) state.handsFree = false;
@@ -1003,11 +1006,97 @@ function cancelDictation(silent = false) {
 function quickVoiceNote() {
   if (!state.m) return;
   if (state.dictating) { finishDictation(); return; }
-  if (!recognitionSupported) { openNoteEditor(); return; }
+  if (!recognitionSupported || state.voiceBroken) { openNoteEditor(); return; }
   reader.stopAnnouncement();
   captureAnchor();
   if (reader.state === 'speaking') { state.resumeAfterCommand = true; reader.pause(); }
   beginDictation({ prompt: 'Note.', autoFinish: true });
+}
+
+// ---- when the browser's speech recognition can't be used ----
+
+function voiceError(msg, code) {
+  const wasDictating = state.dictating;
+  state.handsFree = false;
+  if (wasDictating) endDictationMode();
+  listener.stop();
+  if (code === 'audio-capture') { toast(msg, 6000); resumeIfNeeded(); renderControls(); renderBanners(); return; }
+  state.voiceBroken = true;
+  renderControls();
+  renderBanners();
+  const why = msg || (recognitionSupported
+    ? 'Voice recognition isn’t working in this browser.'
+    : 'This browser can’t listen for voice commands.');
+  openSheet('Microphone', `
+    <p class="hint" style="font-size:15px;color:var(--text)">${esc(why)}</p>
+    <div class="menu-label">Works everywhere: the keyboard mic</div>
+    <p class="hint">Tap <b>Type or dictate</b>, then tap the ${icon('mic', 14, 'inline-ic')} on the iPhone keyboard and say a command such as
+    “take a note, the pacing drags here” or “read chapter two”. Until you tap <b>Try voice again</b>, the mic button opens this box.</p>
+    <div class="form-actions">
+      ${recognitionSupported ? `<button class="btn" id="retryVoice">Try voice again</button>` : ''}
+      <span class="grow"></span>
+      <button class="btn primary" id="openBox">${icon('edit', 18)}Type or dictate</button>
+    </div>`, (body) => {
+    body.querySelector('#openBox').onclick = () => openCommandBox(wasDictating ? 'take a note ' : '');
+    body.querySelector('#retryVoice')?.addEventListener('click', () => {
+      state.voiceBroken = false;
+      closeSheet();
+      pushToTalk();
+    });
+  }, () => resumeIfNeeded());
+}
+
+function openCommandBox(prefill = '') {
+  if (!state.m) return;
+  reader.stopAnnouncement();
+  captureAnchor();
+  if (reader.state === 'speaking') { state.resumeAfterCommand = true; reader.pause(); }
+  let submitted = false;
+  openSheet('Type or dictate', `
+    <form id="cmdForm">
+      <label class="field"><span>Command or note</span>
+        <input type="text" id="cmdText" enterkeyhint="go" autocomplete="off" autocapitalize="sentences" value="${esc(prefill)}"
+          placeholder="e.g. take a note, this scene drags"></label>
+    </form>
+    <p class="hint">Tap the ${icon('mic', 14, 'inline-ic')} on the keyboard to speak instead of typing. Anything that isn’t a command, like “the dialogue feels stiff”, is saved as a note on the line being read.</p>
+    <div class="quick-cmds">
+      ${['take a note ', 'read next chapter', 'read my notes', 'where am I', 'repeat that', 'faster', 'slower']
+        .map((c) => `<button type="button" class="chip" data-cmd="${esc(c)}">${esc(c.trim())}</button>`).join('')}
+    </div>
+    <div class="form-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="cmdGo">Go</button></div>`, (body) => {
+    const input = body.querySelector('#cmdText');
+    setTimeout(() => { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }, 250);
+    const go = () => {
+      const text = input.value.trim();
+      if (!text) return;
+      submitted = true;
+      closeSheet();
+      runTypedCommand(text);
+    };
+    body.querySelector('#cmdForm').onsubmit = (e) => { e.preventDefault(); go(); };
+    body.querySelector('#cmdGo').onclick = go;
+    body.querySelector('.quick-cmds').onclick = (e) => {
+      const c = e.target.closest('[data-cmd]')?.dataset.cmd;
+      if (!c) return;
+      if (c.endsWith(' ')) { input.value = c; input.focus(); } else { input.value = c; go(); }
+    };
+  }, () => { if (!submitted) resumeIfNeeded(); });
+}
+
+function runTypedCommand(text) {
+  state.lastHeard = text;
+  const cmd = parseCommand(text, { requireWakeWord: false });
+  if (cmd.type === 'unknown') {
+    // Typed text that isn't a command is a note.
+    const note = addNote(sentenceCase(text.replace(/^(note|comment)[:,]?\s*/i, '')), 'typed');
+    state.lastCmd = 'Note added';
+    renderControls();
+    toast(`Note added · ${sectionTitleOf(note)}`);
+    resumeIfNeeded();
+    return;
+  }
+  if (cmd.type === 'startDictation') { openCommandBox('take a note '); return; }
+  perform(cmd);
 }
 
 // ---- spoken feedback ----
@@ -1125,9 +1214,8 @@ async function keepAwake(on) {
 let sheetOnClose = null;
 function openSheet(title, html, onMount, onClose) {
   hideActionPop();
-  const prevClose = sheetOnClose;
-  sheetOnClose = null;
-  if (prevClose && !$('sheet').hidden) prevClose();
+  $('toast').hidden = true;
+  sheetOnClose = null; // replacing one sheet with another isn't closing it
   $('sheetTitle').textContent = title;
   $('sheetBody').innerHTML = html;
   $('sheet').hidden = false;
@@ -1157,6 +1245,7 @@ function openMenu() {
     ${inDoc ? menuItem('download', 'download', 'Download…', 'Manuscript with comments, notes, or a backup') : menuItem('backup', 'download', 'Download backup', 'All documents and notes in one file')}
     ${inDoc ? '' : menuItem('restore', 'restore', 'Restore from backup', 'Upload a ManuReader backup (.json)')}
     ${inDoc ? menuItem('chapters', 'list', 'Chapters & sections', '') : ''}
+    ${inDoc ? menuItem('typecmd', 'edit', 'Type or dictate a command', 'Uses the keyboard mic. Works even when voice commands don’t.') : ''}
     <li class="menu-sep"></li>
     ${menuItem('settings', 'settings', 'Voice & reading settings', '')}
     ${menuItem('help', 'help', 'Voice commands & tips', '')}
@@ -1169,6 +1258,7 @@ function openMenu() {
       if (a === 'download') openExport();
       if (a === 'backup') { closeSheet(); await downloadBackup(); }
       if (a === 'chapters') openChapters();
+      if (a === 'typecmd') openCommandBox();
       if (a === 'settings') openSettings();
       if (a === 'help') openHelp();
       if (a === 'library') { closeSheet(); go('#/'); }
@@ -1249,7 +1339,7 @@ function openSettings() {
   openSheet('Voice & reading', `
     ${speechSupported ? '' : '<p class="hint" style="color:var(--danger)">This browser can’t read aloud.</p>'}
     <label class="field"><span>Voice</span><select id="voiceSel">${voiceOptions()}</select></label>
-    <p class="hint">On iPhone, nicer voices can be downloaded in <b>Settings › Accessibility › Spoken Content › Voices</b> (choose an “Enhanced” or “Premium” voice), then picked here.</p>
+    <p class="hint">Web apps can’t use Siri’s own voices. For the most natural sound on iPhone, download a voice in <b>Settings › Accessibility › Spoken Content › Voices › English</b>, for example <b>Ava (Premium)</b> or <b>Zoe (Premium)</b>. Then reopen ManuReader and pick it here.</p>
     <label class="field"><span class="row-between"><span>Speed</span><span id="rateVal">${s.rate.toFixed(2)}×</span></span>
       <input type="range" id="rate" min="0.5" max="2" step="0.05" value="${s.rate}"></label>
     <div style="margin:-4px 0 16px"><button class="btn small" id="preview">${icon('speaker', 16)}Preview voice</button></div>
@@ -1416,6 +1506,25 @@ function wire() {
   window.addEventListener('pagehide', saveNow);
 }
 
+/** Documents uploaded before the contents-page fix: fold contents entries back into one section. */
+async function fixContentsPages() {
+  for (const m of state.library) {
+    if (m.contentsChecked) continue;
+    const folded = foldContents(m.sections.map((sec) => ({ ...sec, paragraphs: [...sec.paragraphs] })));
+    const kept = new Set(folded.map((sec) => sec.id));
+    const notesSafe = m.notes.every((n) => kept.has(n.sectionId));
+    if (folded.length < m.sections.length && notesSafe) {
+      const current = m.sections[m.lastSection]?.id;
+      m.sections = folded;
+      const idx = folded.findIndex((sec) => sec.id === current);
+      m.lastSection = idx >= 0 ? idx : 0;
+      if (idx < 0) m.lastParagraph = 0;
+    }
+    m.contentsChecked = true;
+    await saveManuscript(m).catch(() => {});
+  }
+}
+
 async function init() {
   applyFont();
   wire();
@@ -1425,6 +1534,7 @@ async function init() {
     toast('Couldn’t load your documents: ' + e.message, 6000);
   }
   requestPersistence();
+  await fixContentsPages();
   route();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
