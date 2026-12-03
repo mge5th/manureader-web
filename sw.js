@@ -1,6 +1,6 @@
 // Offline support: network first for the app's own files (so updates arrive),
 // cache first for the versioned CDN libraries used to read Word and PDF files.
-const CACHE = 'manureader-v2';
+const CACHE = 'manureader-v3';
 const CORE = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/commandParser.js', 'js/exporter.js', 'js/icons.js', 'js/importer.js',

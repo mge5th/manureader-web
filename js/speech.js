@@ -23,6 +23,36 @@ const GOOD = ['ava', 'samantha', 'allison', 'susan', 'zoe', 'evan', 'nathan', 't
 
 const baseName = (v) => v.name.toLowerCase().replace(/\s*\((enhanced|premium|compact|natural)\)|\s*\(.*\)$/g, '').trim();
 
+/**
+ * Apple voices come in compact / enhanced / premium versions. Safari on iPhone often gives them the
+ * same plain name ("Ava") and only the identifier says which is which, e.g.
+ * com.apple.voice.premium.en-US.Ava, com.apple.voice.enhanced.en-US.Ava, com.apple.ttsbundle.siri_…
+ */
+export function voiceTier(v) {
+  const id = `${v.voiceURI || ''} ${v.name || ''}`.toLowerCase();
+  if (id.includes('premium')) return 'premium';
+  if (id.includes('enhanced') || id.includes('natural') || id.includes('neural')) return 'enhanced';
+  if (id.includes('siri')) return 'siri';
+  return 'standard';
+}
+
+const REGION = { 'en-us': 'US', 'en-gb': 'UK', 'en-au': 'Australia', 'en-ie': 'Ireland', 'en-za': 'South Africa',
+  'en-in': 'India', 'en-ca': 'Canada', 'en-nz': 'New Zealand', 'en-sc': 'Scotland' };
+
+/** A readable label: "Ava · Premium · US". */
+export function voiceLabel(v) {
+  const base = v.name.replace(/\s*\((enhanced|premium|compact|natural)\)/gi, '').replace(/\s*\(.*\)$/, '').trim();
+  const tier = voiceTier(v);
+  const lang = (v.lang || '').toLowerCase().replace('_', '-');
+  const parts = [base];
+  if (tier === 'premium') parts.push('Premium');
+  else if (tier === 'enhanced') parts.push('Enhanced');
+  else if (tier === 'siri') parts.push('Siri');
+  parts.push(REGION[lang] || v.lang);
+  if (!v.localService) parts.push('online');
+  return parts.join(' · ');
+}
+
 export function listVoices() {
   if (!speechSupported) return [];
   const want = (navigator.language || 'en-US').toLowerCase().replace('_', '-');
@@ -34,12 +64,13 @@ export function listVoices() {
 }
 
 function quality(v, want) {
-  const n = v.name.toLowerCase();
   const base = baseName(v);
   let q = 0;
   if (ROBOTIC.has(base)) return -10;
-  if (n.includes('premium')) q += 40;
-  else if (n.includes('enhanced') || n.includes('natural') || n.includes('neural') || n.includes('online')) q += 30;
+  const tier = voiceTier(v);
+  if (tier === 'premium') q += 40;
+  else if (tier === 'enhanced' || tier === 'siri') q += 30;
+  else if (v.name.toLowerCase().includes('online')) q += 25;
   const g = GOOD.findIndex((x) => base === x || base.startsWith(x));
   if (g >= 0) q += 20 - g * 0.1;
   if (v.default) q += 5;
@@ -237,7 +268,8 @@ export class Reader {
   _utterance(text) {
     const u = new SpeechSynthesisUtterance(text);
     const voices = synth.getVoices();
-    const v = (this.voiceURI && voices.find((x) => x.voiceURI === this.voiceURI)) || listVoices()[0];
+    const v = this.voiceURI === 'system' ? null
+      : (this.voiceURI && voices.find((x) => x.voiceURI === this.voiceURI)) || listVoices()[0];
     if (v) { u.voice = v; u.lang = v.lang; } else { u.lang = navigator.language || 'en-US'; }
     u.rate = this.rate;
     return u;

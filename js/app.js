@@ -1,6 +1,6 @@
 import { parseManuscript, sectionWordCount, uid, foldContents } from './manuscriptParser.js';
 import { parseCommand, resolveRef, describeRef, tokens, sentenceCase, COMMAND_LEAD_WORDS } from './commandParser.js';
-import { Reader, speechSupported, listVoices, onVoicesChanged } from './speech.js';
+import { Reader, speechSupported, listVoices, onVoicesChanged, voiceLabel, voiceTier } from './speech.js';
 import { Listener, recognitionSupported } from './listener.js';
 import { loadAll, saveManuscript, deleteManuscript, requestPersistence, loadSettings, saveSettings } from './storage.js';
 import { ACCEPT, readUpload, titleFromFileName } from './importer.js';
@@ -1331,15 +1331,32 @@ async function downloadBackup() {
 
 function openSettings() {
   const s = state.settings;
-  const voiceOptions = () => ['<option value="">Automatic (best available)</option>']
-    .concat(listVoices().map((v) => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === s.voiceURI ? 'selected' : ''}>${esc(v.name)}${v.localService ? '' : ' (online)'}</option>`)).join('');
+  const voiceOptions = () => {
+    const voices = listVoices();
+    const opt = (v) => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === s.voiceURI ? 'selected' : ''}>${esc(voiceLabel(v))}</option>`;
+    const better = voices.filter((v) => voiceTier(v) !== 'standard');
+    const rest = voices.filter((v) => voiceTier(v) === 'standard');
+    return `<option value="" ${!s.voiceURI ? 'selected' : ''}>Automatic (best available)</option>
+      <option value="system" ${s.voiceURI === 'system' ? 'selected' : ''}>iPhone default (your Spoken Content voice)</option>
+      ${better.length ? `<optgroup label="Enhanced &amp; Premium">${better.map(opt).join('')}</optgroup>` : ''}
+      ${rest.length ? `<optgroup label="${better.length ? 'Standard' : 'Voices'}">${rest.map(opt).join('')}</optgroup>` : ''}`;
+  };
+  const voiceCount = () => listVoices().filter((v) => voiceTier(v) !== 'standard').length;
   const toggle = (key, title, sub) => `<label class="toggle-row"><span class="tr-text"><div>${esc(title)}</div>${sub ? `<div class="tr-sub">${esc(sub)}</div>` : ''}</span>
     <span class="switch"><input type="checkbox" data-key="${key}" ${s[key] ? 'checked' : ''}><span></span></span></label>`;
 
   openSheet('Voice & reading', `
     ${speechSupported ? '' : '<p class="hint" style="color:var(--danger)">This browser can’t read aloud.</p>'}
     <label class="field"><span>Voice</span><select id="voiceSel">${voiceOptions()}</select></label>
-    <p class="hint">Web apps can’t use Siri’s own voices. For the most natural sound on iPhone, download a voice in <b>Settings › Accessibility › Spoken Content › Voices › English</b>, for example <b>Ava (Premium)</b> or <b>Zoe (Premium)</b>. Then reopen ManuReader and pick it here.</p>
+    <p class="hint" id="voiceInfo"></p>
+    <details class="hint voice-help"><summary>Can’t find a voice you downloaded?</summary>
+      <ol>
+        <li>After downloading a voice, <b>fully close ManuReader and Safari</b> (swipe them away) and reopen. Safari only reads the voice list when it starts.</li>
+        <li>Look for it under <b>Enhanced &amp; Premium</b> above, and tap <b>Preview voice</b>.</li>
+        <li>If it isn’t listed, choose <b>iPhone default</b>, then on your iPhone go to <b>Settings › Accessibility › Spoken Content › Voices › English</b> and tick the downloaded voice. ManuReader will then use whatever voice is ticked there.</li>
+        <li>Some iOS versions don’t let web pages use downloaded voices at all. If none of this works, that’s an Apple limit, and only the native app gets around it.</li>
+      </ol>
+    </details>
     <label class="field"><span class="row-between"><span>Speed</span><span id="rateVal">${s.rate.toFixed(2)}×</span></span>
       <input type="range" id="rate" min="0.5" max="2" step="0.05" value="${s.rate}"></label>
     <div style="margin:-4px 0 16px"><button class="btn small" id="preview">${icon('speaker', 16)}Preview voice</button></div>
@@ -1357,7 +1374,19 @@ function openSettings() {
     body.querySelectorAll('[data-key]').forEach((cb) => {
       cb.onchange = () => { s[cb.dataset.key] = cb.checked; saveSettings(s); renderControls(); };
     });
-    onVoicesChanged(() => { const sel = body.querySelector('#voiceSel'); if (sel) sel.innerHTML = voiceOptions(); });
+    const refresh = () => {
+      const sel = body.querySelector('#voiceSel');
+      if (!sel) return false;
+      sel.innerHTML = voiceOptions();
+      const info = body.querySelector('#voiceInfo');
+      if (info) info.textContent = voiceCount() ? `${voiceCount()} enhanced/premium voice${voiceCount() === 1 ? '' : 's'} found.` : 'No enhanced or premium voices found in this browser yet.';
+      return true;
+    };
+    onVoicesChanged(refresh);
+    // iPhone loads the voice list late and doesn't always announce it.
+    let tries = 0;
+    const poll = setInterval(() => { if (!refresh() || ++tries > 10) clearInterval(poll); }, 500);
+    refresh();
   });
 }
 

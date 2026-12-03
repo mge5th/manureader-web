@@ -314,3 +314,10 @@ body:not(.reading) .toast { bottom: calc(24px + var(--safe-b)); }
 .quick-cmds { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }
 .quick-cmds .chip { font-size: 14px; padding: 7px 12px; }
 .inline-ic { display: inline; vertical-align: -2px; }
+
+.voice-help { margin: -4px 0 14px; }
+.voice-help summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.voice-help ol { margin: 8px 0 0; padding-left: 20px; }
+.voice-help li { margin-bottom: 6px; }
+.field > .row-between { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.field > .row-between > span { display: inline; margin: 0; }
